@@ -84,3 +84,32 @@ graph LR
 
 ### 5.2 資料庫變更流程
 當需要修改資料庫結構時，必須建立新的 Migration 檔案（如 `003_update_services.sql`），並透過 Supabase CLI 或 Dashboard 執行，切勿直接修改舊有 Migration。
+
+
+## 共用預約核心整合提案（2026-12-28，待審議）
+
+**狀態：提案／隔離原型契約已測，不是已核准產品需求、正式程式碼、資料庫遷移或已部署功能。** 既有規格及勾選狀態保持不變。
+
+### 問題與建議方向
+四個既有專案共用「可預約時段、建立請求、確認、取消」的基本問題，不宜再開發第五套重複 App。優先在 BookEase 的既有預約 API 與資料庫層驗證共通契約，再以 adapter 整合顧問平台與兩套 Supabase 規格。各產品既有業務流程、介面及資料保留，不共用敏感資料。共通契約應確保：
+
+- 相同租戶與資源的時段排他；允許多筆 pending 競爭但一個時段僅一筆 confirmed，確認與競爭者狀態處理須在同一資料庫交易。
+- 顧客／租戶範圍內的 request idempotency key；同 key 同請求回原結果、同 key 不同時段拒絕。顧客只能讀取／取消自己的預約；授權提供者確認／取消自己的時段；跨租戶不得讀取或修改。
+- 取消釋放占用，重複取消、確認結果可安全重送；已取消／衝突請求不能復活；已開始的新請求或首次確認／取消拒絕（保守候選規則，待各產品確認）。
+- 取消期限由各產品政策決定；BookEase 原有已確認顧客 24 小時政策保留，不直接套用至其他產品。時區、hold 期限、取消與雙方確認細節須另確認。
+
+### 隔離原型證據
+本地、合成資料 Python 3.12.16／SQLite 3.55.0 原型，兩個獨立 DB connection 同時競爭，10/10 契約測試通過；另執行 25 輪完整 suite（250 次測例執行），全部通過；移除時間檢查與 idempotency payload 比較的測試副本，2/2 行為測試如預期失敗。涵蓋雙重確認、重送、跨租戶／顧客隔離、時段重疊、取消釋放、確認取消競爭、開始時間及選填 24 小時邊界。交接檔名 `booking-core-prototype.tar.gz`（SHA-256 `62319289c6a8b8d29730b4ffbe47e6ed7a6843f7abd769916d08faaf3d37a07f`），含來源、原型及測試實錄；未提交程式碼至本 repo。未驗證正式 MySQL/TiDB/PostgreSQL 交易隔離、RLS、Auth、負載、付款、訊息、裝置或 CI；不應視為現有系統通過驗收。
+
+### 來源（固定版本）
+- [BookEase：交易程式碼](https://github.com/jokersosmart/booking-system/blob/06f4cadc2c3be08aeb8d28ef2d517507a7566446/src/server/db.ts#L265-L328)
+- [ConsultPro 規格](https://github.com/jokersosmart/consultpro/blob/adc848797aa3a8c40fade2ca233d41e57878dec6/consultpro_specification.md)
+- [BeautyBook 規格](https://github.com/jokersosmart/beautybook/blob/a10e04d6b75ad37f188d80c3803951d41cf5346f/beautybook_specification.md)
+- [顧問預約平台：既有 API](https://github.com/jokersosmart/consultant_booking_platform/blob/aaa5c15b4ff01f52c4bfbe1cc6dfd64a38a68e6a/server/routers.ts#L54-L130)
+- [原始技能接案構想 #738](https://github.com/jokersosmart/grok-bot/issues/738)：請求→回應→最終確認，另有跨區、翻譯、競標與押金議題；本次單方提供者確認原型不等同雙方交易成交。上述功能不在本次實作範圍。
+
+### BeautyBook 專屬待辦（尚未執行）
+- 保留店家、技師、服務設定與訂金／提醒領域；salon ID 作 tenant、technician ID 作資源，服務長度與權限另行核對。
+- [SQL 110–149](https://github.com/jokersosmart/beautybook/blob/a10e04d6b75ad37f188d80c3803951d41cf5346f/beautybook_migrations/001_create_schema.sql#L110-L149) 的 partial unique 只限定相同 start_time 且 is_booked=false；[223–258](https://github.com/jokersosmart/beautybook/blob/a10e04d6b75ad37f188d80c3803951d41cf5346f/beautybook_migrations/001_create_schema.sql#L223-L258) 僅 INSERT confirmed 標記占用，pending→confirmed UPDATE 未見對應 trigger，cancel 會釋放；[430–466](https://github.com/jokersosmart/beautybook/blob/a10e04d6b75ad37f188d80c3803951d41cf5346f/beautybook_migrations/001_create_schema.sql#L430-L466) 隔離 own row 但未明確限制欄位及狀態轉移。以上僅靜態差異，未在正式 DB 執行。
+- [ ] 另建 PostgreSQL migration 候選（不改舊 migration），鎖定技師跨服務的重疊區間、確認／取消交易與跨店 FK。
+- [ ] 獨立合成 DB 實跑核心契約，加上 RLS、同技師多服務重疊、跨店／技師與服務一致性，保留訂金及通知為獨立待驗證模組。
